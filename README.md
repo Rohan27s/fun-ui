@@ -1,0 +1,43 @@
+# Fun UI
+
+Free React components with a bit of life in them. Play with them live at [rohangotwal.com/ui](https://rohangotwal.com/ui).
+
+They only need React. If you use shadcn, one command adds the files. If you don't, copy the folder from [`components/`](components).
+
+## Sunflower toggle
+
+[![Sunflower toggle](previews/sunflower-toggle.webp)](https://rohangotwal.com/ui/sunflower-toggle)
+
+A dark mode switch that blooms. The sunflower rolls across, its petals fly off and become fireflies, and they come home when it's light again.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/sunflower-toggle.json
+```
+
+```tsx
+const [dark, setDark] = useState(false);
+
+<SunflowerToggle checked={dark} onChange={setDark} size={64} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/sunflower-toggle)
+
+## Sheep loader
+
+[![Sheep loader](previews/sheep-loader.webp)](https://rohangotwal.com/ui/sheep-loader)
+
+A loading bar that fills with sheep. At 99% the last one doesn't fit, so it takes a run-up.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/sheep-loader.json
+```
+
+```tsx
+<SheepLoader value={progress} onDone={() => setReady(true)} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/sheep-loader)
+
+## License
+
+[MIT](LICENSE). Use them anywhere, paid work included. If you ship one, [show me on X](https://x.com/rohangotwal).
