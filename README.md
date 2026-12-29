@@ -38,6 +38,22 @@ npx shadcn@latest add https://rohangotwal.com/r/sheep-loader.json
 
 [Demo and props](https://rohangotwal.com/ui/sheep-loader)
 
+## Train loader
+
+[![Train loader](previews/train-loader.webp)](https://rohangotwal.com/ui/train-loader)
+
+A loading bar two kids build while it loads. Stop halfway and she waits for the next piece. At 99% one is missing, so he fills the gap himself.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/train-loader.json
+```
+
+```tsx
+<TrainLoader value={progress} onDone={() => setReady(true)} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/train-loader)
+
 ## License
 
 [MIT](LICENSE). Use them anywhere, paid work included. If you ship one, [show me on X](https://x.com/rohangotwal).
