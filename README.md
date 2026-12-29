@@ -54,6 +54,22 @@ npx shadcn@latest add https://rohangotwal.com/r/train-loader.json
 
 [Demo and props](https://rohangotwal.com/ui/train-loader)
 
+## Caterpillar loader
+
+[![Caterpillar loader](previews/caterpillar-loader.webp)](https://rohangotwal.com/ui/caterpillar-loader)
+
+A loading bar that eats its leaf. At 99% he's too full for the last bite, and at 100 he pops into a butterfly.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/caterpillar-loader.json
+```
+
+```tsx
+<CaterpillarLoader value={progress} onDone={() => setReady(true)} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/caterpillar-loader)
+
 ## License
 
 [MIT](LICENSE). Use them anywhere, paid work included. If you ship one, [show me on X](https://x.com/rohangotwal).
