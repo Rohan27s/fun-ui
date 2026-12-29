@@ -604,11 +604,7 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string) {
     gl.compileShader(shader);
     gl.attachShader(p, shader);
   }
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-    const log = gl.getAttachedShaders(p)?.map((s) => gl.getShaderInfoLog(s)).join("\n");
-    throw new Error(`Sunflower: ${gl.getProgramInfoLog(p)}\n${log}`);
-  }
+  gl.linkProgram(p); // asking how it went would hold up the page until it's done
   const places = new Map<string, WebGLUniformLocation | null>();
   const at = (name: string) => {
     if (!places.has(name)) places.set(name, gl.getUniformLocation(p, name));
@@ -754,23 +750,71 @@ const LEAVES = 21;
 const DUST = 240;
 const SEED_ROW = 14;
 
-/** Draws the switch over `button`. Returns null where WebGL2 isn't available. */
-export function createSunflower(button: HTMLElement, options: SunflowerOptions): Sunflower | null {
-  const { size, still = false, onLight } = options;
-  const roam = options.roam ?? size * 1.4;
+const compile = (gl: WebGL2RenderingContext) => ({
+  trackShader: program(gl, TRACK_VS, TRACK_FS),
+  petalShader: program(gl, PETAL_VS, PETAL_FS),
+  seedShader: program(gl, SEED_VS, SEED_FS),
+  glowShader: program(gl, GLOW_VS, GLOW_FS),
+});
 
+/**
+ * Draws the switch over `button`. Returns null where WebGL2 isn't available.
+ * It's made when it's about to be seen, and its shaders compile in the
+ * background, so it never holds up the page it's on.
+ */
+export function createSunflower(button: HTMLElement, options: SunflowerOptions): Sunflower | null {
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-hidden", "true");
   const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: "high-performance" });
   if (!gl) return null;
-  canvas.style.cssText = `position:${roam === "page" ? "fixed" : "absolute"};left:0;top:0;pointer-events:none;max-width:none;z-index:2147483000`;
+
+  let flower: Sunflower | null = null;
+  let dark = options.dark ?? false;
+  let later = 0;
+  const near = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      near.disconnect();
+      const background = gl.getExtension("KHR_parallel_shader_compile");
+      const shaders = compile(gl);
+      const start = () => {
+        if (background && Object.values(shaders).some(({ p }) => !gl.getProgramParameter(p, background.COMPLETION_STATUS_KHR))) {
+          later = window.setTimeout(start, 16);
+          return;
+        }
+        flower = build(button, canvas, gl, shaders, { ...options, dark });
+      };
+      start();
+    },
+    { rootMargin: "100%" },
+  );
+  near.observe(button);
+
+  return {
+    set(to) {
+      dark = to;
+      flower?.set(to);
+    },
+    press(down) {
+      flower?.press(down);
+    },
+    destroy() {
+      near.disconnect();
+      clearTimeout(later);
+      flower?.destroy();
+      canvas.remove();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    },
+  };
+}
+
+function build(button: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, shaders: ReturnType<typeof compile>, options: SunflowerOptions): Sunflower {
+  const { size, still = false, onLight } = options;
+  const { trackShader, petalShader, seedShader, glowShader } = shaders;
+  const roam = options.roam ?? size * 1.4;
+  canvas.style.cssText = `position:${roam === "page" ? "fixed" : "absolute"};left:0;top:0;pointer-events:none;max-width:none;z-index:2147483000;opacity:${still ? 1 : 0};transition:opacity .3s`;
 
   // ---- what it's made of
-  const trackShader = program(gl, TRACK_VS, TRACK_FS);
-  const petalShader = program(gl, PETAL_VS, PETAL_FS);
-  const seedShader = program(gl, SEED_VS, SEED_FS);
-  const glowShader = program(gl, GLOW_VS, GLOW_FS);
-
   const track = trackMesh();
   const trackVao = gl.createVertexArray();
   gl.bindVertexArray(trackVao);
@@ -829,6 +873,7 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
   let offX = 0;
   let offY = 0;
   let sharpness = Math.min(window.devicePixelRatio || 1, 2);
+  let scale = sharpness; // canvas pixels per CSS pixel
 
   function place() {
     const b = button.getBoundingClientRect();
@@ -849,8 +894,10 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
     halfH = height / 2 / unit;
     offX = (b.left + b.width / 2 - left - width / 2) / unit;
     offY = -(b.top + b.height / 2 - top - height / 2) / unit;
-    const w = Math.max(1, Math.round(width * sharpness));
-    const h = Math.max(1, Math.round(height * sharpness));
+    // sharp, but not more than a big screen can keep up with
+    scale = Math.min(sharpness, Math.sqrt(5.5e6 / Math.max(1, width * height)));
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
@@ -1202,12 +1249,12 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
 
   function fillGlows(light: number) {
     let n = 0;
-    const px = unit * sharpness;
+    const px = unit * scale;
     const put = (pos: Vec3, tail: Vec3, kind: number, sizePx: number, r: number, g: number, b: number, a: number) => {
       glowRows.set([...pos, sizePx, ...tail, kind, r, g, b, a], n * 12);
       n++;
     };
-    const dot = clamp(px * 0.018, 1.15 * sharpness, 2.6 * sharpness);
+    const dot = clamp(px * 0.018, 1.15 * scale, 2.6 * scale);
     const night = 1 - light;
     for (const p of petals) {
       if (p.state === "on" || p.glow < 0.01) continue;
@@ -1227,7 +1274,7 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
       const back = 0.012;
       const g = Math.min(1, m.glow * mix(0.8, 1.6, m.hot));
       const tail: Vec3 = [m.pos[0] - m.vel[0] * back, m.pos[1] - m.vel[1] * back, m.pos[2] - m.vel[2] * back];
-      put(m.pos, tail, 1, Math.max(dot * 0.42, 0.5 * sharpness), g, g * mix(0.78, 0.7, m.hot), g * mix(0.5, 0.3, m.hot), g);
+      put(m.pos, tail, 1, Math.max(dot * 0.42, 0.5 * scale), g, g * mix(0.78, 0.7, m.hot), g * mix(0.5, 0.3, m.hot), g);
     }
     if (n) glowMesh.fill(glowRows.subarray(0, n * 12));
     return n;
@@ -1252,8 +1299,12 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
   }
 
   const lightMatrices = new Float32Array(LIGHTS.flat(2));
-  function draw() {
-    if (!gl) return;
+  /**
+   * Draws the first few things, or all of them, and says whether that was everything. The graphics chip gets each
+   * material ready the first time it's drawn, which takes a moment, so it starts with one and adds one a frame.
+   */
+  function draw(parts = Infinity) {
+    const next = () => parts-- > 0;
     const head = headPose();
     const light = smoother(day);
     const petalCount = fillPetals(head, light);
@@ -1284,6 +1335,7 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
     gl.polygonOffset(1.2, 2);
     gl.enable(gl.SCISSOR_TEST);
     for (const shader of [trackShader, petalShader, seedShader]) {
+      if (!next()) break;
       use(shader, true);
       for (let i = 0; i < LIGHTS.length; i++) {
         const [x, y] = [(i % TILES_X) * tile, Math.floor(i / TILES_X) * tile];
@@ -1307,6 +1359,7 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.bindTexture(gl.TEXTURE_2D, shadows);
     for (const shader of [petalShader, seedShader, trackShader]) {
+      if (!next()) break;
       use(shader, false);
       gl.uniform1i(shader.at("uShadows"), 0);
       gl.uniformMatrix3fv(shader.at("uLights"), false, lightMatrices);
@@ -1327,7 +1380,7 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
     }
 
     // 3. everything that glows, added on top
-    if (glowCount) {
+    if (next() && (glowCount || warm)) {
       gl.enable(gl.BLEND);
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
       gl.depthMask(false);
@@ -1338,18 +1391,40 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
       gl.uniform2f(glowShader.at("uScreen"), canvas.width / 2, canvas.height / 2);
       gl.uniform1f(glowShader.at("uSoft"), roam === "page" ? 0.94 : 0.6);
       gl.uniform1f(glowShader.at("uAmber"), dark ? 0 : smooth(sinceClick, 0, 0.3));
-      glowMesh.draw(glowCount);
+      glowMesh.draw(Math.max(1, glowCount)); // while it gets ready there may be none, and an empty one will do
       gl.depthMask(true);
     }
     gl.bindVertexArray(null);
+    return parts >= 0;
   }
 
   // ---- the loop: runs while there's something to see, sleeps when there isn't
   let frame = 0;
   let last = 0;
   let onScreen = true;
-  let slow = 0;
   let gone = false;
+  let warm = still ? 0 : 1; // how much of the picture it has got ready, then 0
+  let drawing: WebGLSync | null = null; // tells when the last part is done
+
+  // a slow device gets a softer picture rather than a slow one, unless softer turns out to be no quicker
+  const sharpest = sharpness;
+  const softest = Math.min(sharpest, 0.85);
+  const gaps: number[] = [];
+  let atFirst = 0;
+  let tried = false;
+  function keepPace(gap: number) {
+    if (tried || gaps.push(gap) < 12) return;
+    const usual = gaps.sort((a, b) => a - b)[6]!;
+    gaps.length = 0;
+    if (usual < 0.02) return;
+    if (sharpness === sharpest) atFirst = usual;
+    if (sharpness > softest) sharpness = Math.max(softest, sharpness * 0.75);
+    else {
+      tried = true;
+      if (usual > atFirst * 0.8) sharpness = sharpest;
+    }
+    place();
+  }
 
   const busy = () => {
     if (!onScreen || gone) return false;
@@ -1358,16 +1433,24 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
   };
   function tick(now: number) {
     frame = 0;
+    if (warm) {
+      last = now;
+      if (!drawing || gl.getSyncParameter(drawing, gl.SYNC_STATUS) === gl.SIGNALED) {
+        if (draw(warm++)) {
+          warm = 0;
+          canvas.style.opacity = "1";
+        }
+        gl.deleteSync(drawing);
+        drawing = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      }
+      if (warm || busy()) frame = requestAnimationFrame(tick);
+      return;
+    }
     const gap = Math.min((now - last) / 1000, 0.05);
     last = now;
     if (gap > 0) {
-      // a slow device gets a softer picture rather than a slow one
-      slow = clamp(slow + (gap > 0.024 ? 1 : -1), 0, 40);
-      if (slow === 40 && sharpness > 1) {
-        sharpness = Math.max(1, sharpness - 0.5);
-        slow = 0;
-        place();
-      }
+      keepPace(gap);
       const steps = Math.max(1, Math.ceil(gap * 90));
       for (let i = 0; i < steps; i++) step(gap / steps);
     }
@@ -1425,7 +1508,8 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
     }
   }
   onLight?.(day, headX() * unit);
-  draw();
+  if (still) draw();
+  else frame = requestAnimationFrame(tick);
   if (busy()) wake();
 
   return {
@@ -1442,8 +1526,6 @@ export function createSunflower(button: HTMLElement, options: SunflowerOptions):
       window.removeEventListener("resize", onResize);
       resize.disconnect();
       watch.disconnect();
-      canvas.remove();
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
 }

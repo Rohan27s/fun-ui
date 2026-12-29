@@ -143,10 +143,17 @@ const MIDDLE: Vec3 = [1.1, 0, 0.5];
 const f = (x: number) => x.toFixed(5);
 const v3 = (v: Vec3) => `vec3(${v.map(f).join(",")})`;
 
-const CAMERA = /* glsl */ `
+const SHARED = /* glsl */ `
+precision highp float;
+precision highp sampler2DShadow;
+precision highp sampler3D;
 uniform bool uCasting;
-uniform mat3 uLight;
 const vec3 MIDDLE = ${v3(MIDDLE)};
+`;
+
+const CAMERA = /* glsl */ `
+${SHARED}
+uniform mat3 uLight;
 vec4 camera(vec3 p) {
   if (uCasting) {
     p -= MIDDLE;
@@ -161,23 +168,13 @@ vec4 camera(vec3 p) {
 vec3 spin(vec4 q, vec3 v) { return v + 2. * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 `;
 
-const LIGHTING = /* glsl */ `
-precision highp float;
-precision highp sampler2DShadow;
-precision highp sampler3D;
-uniform bool uCasting;
+const SHADOWS = /* glsl */ `
 uniform sampler2DShadow uShadows;
 uniform mat3 uLights[${SUNS + SKIES}];  // samples of the sun, then of the sky
-uniform vec2 uScreen;
-uniform float uNight;
-const vec3 SUN = ${v3(SUN)}, VIEW = vec3(0., ${f(-COS)}, ${f(SIN)}), MIDDLE = ${v3(MIDDLE)};
 const vec2 REACH = vec2(${f(REACH.x)}, ${f(REACH.y)});
 
-vec3 sunColor() { return mix(vec3(1., .940, .850), vec3(.150, .200, .330), uNight); }
-vec3 skyColor() { return mix(vec3(.970, .975, .985), vec3(.105, .130, .215), uNight); }
-
 /** How much of light i reaches p, on a surface facing n. */
-float visible(int i, vec3 p, vec3 n, float soften, int looks) {
+float visible(int i, vec3 p, vec3 n, float soften, int looks, float turn) {
   mat3 l = uLights[i];
   p -= MIDDLE;
   vec3 c = vec3(dot(p, l[0]) / REACH.x, dot(p, l[1]) / REACH.y, -dot(p, l[2]) / ${f(REACH.z)}) * .5 + .5;
@@ -185,8 +182,9 @@ float visible(int i, vec3 p, vec3 n, float soften, int looks) {
   vec2 tile = vec2(i % ${TILES}, i / ${TILES});
   // looking to the side on a sloping surface, expect it nearer or further away
   vec2 slope = clamp(vec2(dot(n, l[0]), dot(n, l[1])) / max(dot(n, l[2]), .2), -3., 3.) * REACH / ${f(REACH.z)};
-  // a few looks round the spot, turned differently at every pixel so no edge shows
-  float s = 0., turn = 6.2832 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))) + float(i) * .618);
+  // a few looks round the spot
+  float s = 0.;
+  turn = 6.2832 * fract(turn + float(i) * .618);
   for (int k = 0; k < looks; k++) {
     float a = turn + float(k) * 2.4;
     vec2 o = vec2(cos(a), sin(a)) * sqrt((float(k) + .5) / float(looks)) * soften * .5 / REACH;
@@ -195,12 +193,25 @@ float visible(int i, vec3 p, vec3 n, float soften, int looks) {
   return s / float(looks);
 }
 /** Sun in x, sky in y, the sky weighed by how squarely it lands on n. */
-vec2 light(vec3 p, vec3 n, float soften, float haze, int looks) {
+vec2 light(vec3 p, vec3 n, float soften, float haze, int looks, int around, float turn) {
   float a = 0., b = 0.;
-  for (int i = 0; i < ${SUNS}; i++) a += visible(i, p, n, soften, looks);
-  for (int i = ${SUNS}; i < ${SUNS + SKIES}; i++) b += visible(i, p, n, haze, looks) * max(dot(n, uLights[i][2]), 0.) / uLights[i][2].z;
+  for (int i = 0; i < ${SUNS}; i++) a += visible(i, p, n, soften, looks, turn);
+  for (int i = ${SUNS}; i < ${SUNS + SKIES}; i++) b += visible(i, p, n, haze, around, turn) * max(dot(n, uLights[i][2]), 0.) / uLights[i][2].z;
   return vec2(a / ${SUNS}., b / ${SKIES}.);
 }
+`;
+
+const LIGHTING = /* glsl */ `
+${SHARED}
+${SHADOWS}
+uniform vec2 uScreen;
+uniform float uNight;
+const vec3 SUN = ${v3(SUN)}, VIEW = vec3(0., ${f(-COS)}, ${f(SIN)});
+
+vec3 sunColor() { return mix(vec3(1., .940, .850), vec3(.150, .200, .330), uNight); }
+vec3 skyColor() { return mix(vec3(.970, .975, .985), vec3(.105, .130, .215), uNight); }
+/** Turns the looks differently at every pixel, so no edge shows. */
+float shuffle() { return fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))); }
 float shine(vec3 n, float rough) {
   vec3 h = normalize(SUN + VIEW);
   float a2 = pow(rough, 4.), nh = max(dot(n, h), 0.), nl = max(dot(n, SUN), 0.), nv = max(dot(n, VIEW), .05);
@@ -226,7 +237,9 @@ float edges() {
 `;
 
 /* The page round the bar has no colour of its own: it only darkens and
-   lightens what's behind it, so the bar looks cut into any background. */
+   lightens what's behind it, so the bar looks cut into any background.
+   Most of it is flat, with light that changes slowly. That part is worked out
+   first, in a small picture, and the real one only adds the edges of shadows. */
 const PAGE_VS = /* glsl */ `#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec3 aNormal;
@@ -239,11 +252,22 @@ const PAGE_FS = /* glsl */ `#version 300 es
 ${LIGHTING}
 in vec3 vPos, vNormal;
 in float vOut;
+uniform sampler2D uSmall;  // the small picture: sun, half the sky, and whether the edge of a shadow is near
+uniform bool uAhead;       // while it's being made
 out vec4 color;
 void main() {
   if (uCasting) { color = vec4(1.); return; }
   vec3 n = normalize(vNormal), p = vPos + n * .012;
-  vec2 l = light(p, n, .05, .7, 6);
+  if (uAhead) {
+    if (vOut < .05) discard;
+    vec2 wide = light(p, n, .15, .7, 12, 16, shuffle());
+    color = vec4(step(.5, wide.x), wide.y * .5, wide.x > .001 && wide.x < .999 ? 1. : 0., 1.);
+    return;
+  }
+  vec3 small = texture(uSmall, gl_FragCoord.xy / uScreen).rgb;
+  vec2 l = vec2(small.r, small.g * 2.);
+  if (vOut < .08) l = light(p, n, .05, .7, 6, 6, shuffle());
+  else if (small.b > 0.) l.x = light(p, n, .05, 0., 6, 0, shuffle()).x;
   if (vOut < -.006) {
     vec3 soil = vec3(.045, .060, .016);
     color = vec4(develop(soil * (sunColor() * .8 * l.x + skyColor() * .4 * l.y)), 1.) * edges();
@@ -257,17 +281,20 @@ void main() {
   glow += uNight * .5 * smoothstep(.10, .0, abs(vOut - .02)) * clamp(dot(n, vec3(.3, -.6, .25)), 0., 1.);
   vec3 cool = mix(vec3(.13, .115, .13), vec3(0.), uNight);
   color = vec4(cool * dark + glow * mix(vec3(1.), vec3(.55, .68, 1.), uNight), clamp(dark + glow, 0., 1.)) * edges();
+  color.a += (shuffle() - .5) / 255.; // so a slow fade has no steps in it
 }`;
 
+/* Shadows on grass and wool are soft, so they're looked up per point, not per pixel. */
 const GRASS_VS = /* glsl */ `#version 300 es
 layout(location = 0) in vec2 aAt;     // -1 to 1 across, 0 to 1 up
 layout(location = 1) in vec4 iPlace;  // x, y, height, which way it leans
 layout(location = 2) in vec4 iLook;   // how far it leans, a random number, width, clump
-out vec3 vPos, vNormal;
-out vec3 vLook;
+out vec3 vNormal, vLook;
+out vec2 vLight;
+${CAMERA}
+${SHADOWS}
 uniform vec4 uFeet[6];                // the sheep pressing it down: x, y, size, weight
 uniform float uTime;
-${CAMERA}
 void main() {
   float t = aAt.y, down = 0.;
   vec2 g = iPlace.xy, dir = vec2(cos(iPlace.w), sin(iPlace.w)), push = vec2(0.);
@@ -280,15 +307,16 @@ void main() {
   float wind = .014 * sin(uTime * 2.1 + g.x * 2. + g.y * 3.) + .006 * sin(uTime * 4.8 + g.x * 7.);
   float h = iPlace.z * (1. - .62 * down), wide = iLook.z * (1. - t * t * .85);
   vec2 bend = dir * iLook.x + push * .09 + vec2(wind, 0.), side = vec2(-dir.y, dir.x);
-  vPos = vec3(g + bend * t * t + side * aAt.x * wide, ${f(FLOOR)} + h * t - dot(bend, bend) * t * 1.2);
+  vec3 p = vec3(g + bend * t * t + side * aAt.x * wide, ${f(FLOOR)} + h * t - dot(bend, bend) * t * 1.2);
   vNormal = normalize(cross(vec3(side, 0.), normalize(vec3(bend * 2. * t, h))) + vec3(side * aAt.x * .5, 0.));
   vLook = vec3(t, iLook.y, iLook.w);
-  gl_Position = camera(vPos);
+  vLight = uCasting ? vec2(1.) : light(p + vec3(0., 0., .02), vec3(0., 0., 1.), .04, .09, 4, 3, iLook.y);
+  gl_Position = camera(p);
 }`;
 const GRASS_FS = /* glsl */ `#version 300 es
 ${LIGHTING}
-in vec3 vPos, vNormal;
-in vec3 vLook;
+in vec3 vNormal, vLook;
+in vec2 vLight;
 out vec4 color;
 void main() {
   if (uCasting) { color = vec4(1.); return; }
@@ -297,7 +325,7 @@ void main() {
   float t = vLook.x;
   vec3 base = mix(vec3(.048, .100, .014), vec3(.265, .420, .052), t) * mix(vec3(.80, .88, .9), vec3(1.22, 1.10, .9), vLook.y);
   base = mix(base, base * vec3(1.35, 1.12, .6), vLook.z * .5);
-  vec2 l = light(vPos + vec3(0., 0., .02), vec3(0., 0., 1.), .04, .09, 2);
+  vec2 l = vLight;
   float s = dot(n, SUN);
   vec3 c = sunColor() * .80 * l.x * (base * max(s, 0.) + base * vec3(1.2, 1.3, .5) * .6 * max(-s, 0.) + base * .22);
   c += skyColor() * .50 * l.y * (base * .55 + base * .5 * max(n.z, 0.));
@@ -308,7 +336,6 @@ void main() {
 /* Wool is a lumpy ball drawn several times, each copy a little bigger and
    with more holes in it, until only the tips of the curls are left. */
 const WOOL_VS = /* glsl */ `#version 300 es
-precision highp sampler3D;
 layout(location = 0) in vec3 aDir;
 layout(location = 1) in vec4 iTurn;
 layout(location = 2) in vec4 iPos;    // xyz, how boxy
@@ -316,11 +343,13 @@ layout(location = 3) in vec4 iSize;   // half size, a random number
 layout(location = 4) in vec4 iRest;   // half size before any squash, length of the wool
 layout(location = 5) in vec4 iColor;  // rgb, how lumpy
 out vec3 vPos, vNormal, vAt;
+out vec2 vLight;
 flat out vec4 vColor;
 flat out vec4 vTurn;
+${CAMERA}
+${SHADOWS}
 uniform sampler3D uLumps;
 uniform float uShell;
-${CAMERA}
 void main() {
   float e = iPos.w;
   vec3 l = aDir * pow(pow(abs(aDir.x), e) + pow(abs(aDir.y), e) + pow(abs(aDir.z), e), -1. / e);
@@ -330,11 +359,16 @@ void main() {
   vColor = iColor;
   vTurn = iTurn;
   vPos = spin(iTurn, l * iSize.xyz + vNormal * ((lump - .45) * iColor.w + uShell * iRest.w)) + iPos.xyz;
+  if (!uCasting) {
+    vec3 n = spin(iTurn, vNormal);
+    vLight = light(vPos + n * .045, n, .07, .154, 6, 4, 0.);
+  }
   gl_Position = camera(vPos);
 }`;
 const WOOL_FS = /* glsl */ `#version 300 es
 ${LIGHTING}
 in vec3 vPos, vNormal, vAt;
+in vec2 vLight;
 flat in vec4 vColor;
 flat in vec4 vTurn;
 uniform sampler3D uLumps, uCurls;
@@ -353,7 +387,7 @@ void main() {
   vec2 e = vec2(.012, 0.);
   vec3 cg = vec3(texture(uCurls, vAt * 2.05 + e.xyy).r, texture(uCurls, vAt * 2.05 + e.yxy).r, texture(uCurls, vAt * 2.05 + e.yyx).r) - curl;
   n = spin(vTurn, normalize(n - (cg - n * dot(cg, n)) * 1.5));
-  vec2 l = light(vPos + flat_ * .045, flat_, .07, .154, 2);
+  vec2 l = vLight;
   float deep = mix(.40, 1., smoothstep(0., .85, uShell / max(high, .2) * .55 + curl * .5)) * mix(.52, 1., smoothstep(.05, .75, lump.a));
   vec3 base = mix(vColor.rgb * vec3(.93, .82, .66), vColor.rgb, deep);
   float s = (dot(n, SUN) + .30) / 1.30, up = max((n.z + .25) / 1.25, 0.);
@@ -402,7 +436,7 @@ void main() {
     base *= 1. - .75 * smoothstep(.10, .03, abs(vFace.z + .38 - .22 * vFace.y * vFace.y)) * smoothstep(.9, 1.15, vFace.x) * smoothstep(.95, .7, abs(vFace.y));
     rough = .50;
   }
-  vec2 l = light(vPos + n * .012, n, .035, .077, 2);
+  vec2 l = light(vPos + n * .012, n, .035, .077, 2, 2, shuffle());
   float rim = clamp(1. - dot(n, VIEW), 0., 1.);
   vec3 c = base * (sunColor() * .85 * max((dot(n, SUN) + .15) / 1.15, 0.) * l.x + skyColor() * .62 * l.y) + base * .06 * mix(1., .4, uNight);
   c += (sunColor() * l.x * max(dot(n, SUN) + .3, 0.) * .050 + skyColor() * l.y * mix(.030, .16, uNight)) * pow(rim, 2.2);
@@ -439,7 +473,7 @@ out vec4 color;
 void main() {
   if (uCasting) { color = vec4(1.); return; }
   vec3 n = normalize(vNormal), c;
-  vec2 l = light(vPos + n * .012, n, .035, .077, 2);
+  vec2 l = light(vPos + n * .012, n, .035, .077, 2, 2, shuffle());
   float s = max((dot(n, SUN) + .2) / 1.2, 0.);
   if (vKind.x > .5) {
     vec3 at = normalize(vAt);
@@ -489,7 +523,7 @@ void main() {
   float rings = .5 + .5 * sin(length(vAt.yz + vec2(.012, .009)) * 430.);
   float t = mix(smoothstep(.15, .85, streak) * .6 + grain * .5, rings * .8 + .1, end);
   vec3 base = mix(vec3(.175, .082, .034), vec3(.470, .268, .128), clamp(t, 0., 1.)) * (.82 + .36 * worn);
-  vec2 l = light(vPos + n * .012, n, .035, .077, 2);
+  vec2 l = light(vPos + n * .012, n, .035, .077, 2, 2, shuffle());
   vec3 c = base * (sunColor() * .86 * max(dot(n, SUN), 0.) * l.x + skyColor() * .52 * l.y) + base * vec3(.070, .062, .050);
   c = (c + sunColor() * l.x * shine(n, .46) * .45) * mix(.72, 1., smoothstep(0., .09, vPos.z));
   color = vec4(develop(c), 1.) * edges();
@@ -547,11 +581,7 @@ function program(gl: WebGL2RenderingContext, vs: string, fs: string) {
     gl.compileShader(shader);
     gl.attachShader(p, shader);
   }
-  gl.linkProgram(p);
-  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
-    const log = gl.getAttachedShaders(p)?.map((s) => gl.getShaderInfoLog(s)).join("\n");
-    throw new Error(`Sheep: ${gl.getProgramInfoLog(p)}\n${log}`);
-  }
+  gl.linkProgram(p); // asking how it went would hold up the page until it's done
   const places = new Map<string, WebGLUniformLocation | null>();
   const at = (name: string) => {
     if (!places.has(name)) places.set(name, gl.getUniformLocation(p, name));
@@ -858,26 +888,78 @@ const forcing = (a: number) => {
   );
 };
 
-/** Draws the loader inside `element`. Returns null where WebGL2 isn't available. */
+const compile = (gl: WebGL2RenderingContext) => ({
+  pageShader: program(gl, PAGE_VS, PAGE_FS),
+  grassShader: program(gl, GRASS_VS, GRASS_FS),
+  woodShader: program(gl, WOOD_VS, WOOD_FS),
+  limbShader: program(gl, LIMB_VS, LIMB_FS),
+  headShader: program(gl, HEAD_VS, HEAD_FS),
+  woolShader: program(gl, WOOL_VS, WOOL_FS),
+  noiseShader: program(gl, NOISE_VS, NOISE_FS),
+});
+
+/**
+ * Draws the loader inside `element`. Returns null where WebGL2 isn't available.
+ * It's made when it's about to be seen, and its shaders compile in the
+ * background, so it never holds up the page it's on.
+ */
 export function createFlock(element: HTMLElement, options: FlockOptions = {}): Flock | null {
-  const { still = false, onDone } = options;
   const canvas = document.createElement("canvas");
   canvas.setAttribute("aria-hidden", "true");
   const gl = canvas.getContext("webgl2", { alpha: true, antialias: true, premultipliedAlpha: true, powerPreference: "high-performance" });
   if (!gl) return null;
+
+  let flock: Flock | null = null;
+  let value = 0;
+  let dark = options.dark ?? false;
+  let later = 0;
+  const near = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      near.disconnect();
+      const background = gl.getExtension("KHR_parallel_shader_compile");
+      const shaders = compile(gl);
+      const start = () => {
+        if (background && Object.values(shaders).some(({ p }) => !gl.getProgramParameter(p, background.COMPLETION_STATUS_KHR))) {
+          later = window.setTimeout(start, 16);
+          return;
+        }
+        flock = build(element, canvas, gl, shaders, { ...options, dark });
+        flock.set(value);
+      };
+      start();
+    },
+    { rootMargin: "100%" },
+  );
+  near.observe(element);
+
+  return {
+    set(to) {
+      value = to;
+      flock?.set(to);
+    },
+    setDark(to) {
+      dark = to;
+      flock?.setDark(to);
+    },
+    destroy() {
+      near.disconnect();
+      clearTimeout(later);
+      flock?.destroy();
+      canvas.remove();
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
+    },
+  };
+}
+
+function build(element: HTMLElement, canvas: HTMLCanvasElement, gl: WebGL2RenderingContext, shaders: ReturnType<typeof compile>, options: FlockOptions): Flock {
+  const { still = false, onDone } = options;
+  const { pageShader, grassShader, woodShader, limbShader, headShader, woolShader, noiseShader } = shaders;
   const percent = (x: number) => `${(x * 100).toFixed(3)}%`;
   const [boxW, boxH] = [BOX.right - BOX.left, BOX.top - BOX.bottom];
-  canvas.style.cssText = `position:absolute;pointer-events:none;max-width:none;left:${percent((VIEW.left - BOX.left) / boxW)};top:${percent((BOX.top - VIEW.top) / boxH)};width:${percent((VIEW.right - VIEW.left) / boxW)};height:${percent((VIEW.top - VIEW.bottom) / boxH)}`;
+  canvas.style.cssText = `position:absolute;pointer-events:none;max-width:none;left:${percent((VIEW.left - BOX.left) / boxW)};top:${percent((BOX.top - VIEW.top) / boxH)};width:${percent((VIEW.right - VIEW.left) / boxW)};height:${percent((VIEW.top - VIEW.bottom) / boxH)};opacity:${still ? 1 : 0};transition:opacity .3s`;
 
   // ---- what it's made of
-  const pageShader = program(gl, PAGE_VS, PAGE_FS);
-  const grassShader = program(gl, GRASS_VS, GRASS_FS);
-  const woodShader = program(gl, WOOD_VS, WOOD_FS);
-  const limbShader = program(gl, LIMB_VS, LIMB_FS);
-  const headShader = program(gl, HEAD_VS, HEAD_FS);
-  const woolShader = program(gl, WOOL_VS, WOOL_FS);
-  const noiseShader = program(gl, NOISE_VS, NOISE_FS);
-
   const pageData = pageShape();
   const page = upload(gl, pageData);
   const blades = grassRows(Math.round(clamp(element.clientWidth * 9, 3500, 9000)));
@@ -918,7 +1000,18 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
   gl.bindFramebuffer(gl.FRAMEBUFFER, shadowBuffer);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, shadows, 0);
   gl.drawBuffers([gl.NONE]);
+
+  // the small picture of the page's light
+  const small = gl.createTexture();
+  const smallBuffer = gl.createFramebuffer();
+  gl.bindTexture(gl.TEXTURE_2D, small);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, smallBuffer);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, small, 0);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  const quarter = (x: number) => Math.ceil(x / 4);
 
   let sharpness = Math.min(window.devicePixelRatio || 1, 2);
   function place() {
@@ -927,6 +1020,9 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
     if (canvas.width === width && canvas.height === height) return;
     canvas.width = width;
     canvas.height = height;
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, small);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, quarter(width), quarter(height), 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
   }
 
   // ---- what's going on
@@ -1340,6 +1436,7 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
     flock.forEach((s, i) => {
       if (s.mode === "away") {
         feet.set([99, 0, 1, 0], i * 4);
+        if (warm) addSheep(s); // far out of view, so there's one to get ready
         return;
       }
       addSheep(s);
@@ -1385,17 +1482,22 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
   }
 
   const lightMatrices = new Float32Array(LIGHTS.flat(2));
-  const shaders = [pageShader, grassShader, woodShader, limbShader, headShader, woolShader];
+  const drawn = [pageShader, grassShader, woodShader, limbShader, headShader, woolShader];
   const SHELLS = 8;
-  function draw() {
-    if (!gl) return;
+  /**
+   * Draws the first few things, or all of them, and says whether that was everything. The graphics chip gets each
+   * material ready the first time it's drawn, which takes a moment, so it starts with one and adds one a frame.
+   */
+  function draw(parts = Infinity) {
+    const next = () => parts-- > 0;
     gather();
-    for (const s of shaders) {
+    for (const s of drawn) {
       gl.useProgram(s.p);
       gl.uniform1i(s.at("uShadows"), 0);
       gl.uniformMatrix3fv(s.at("uLights"), false, lightMatrices);
       gl.uniform2f(s.at("uScreen"), canvas.width, canvas.height);
       gl.uniform1f(s.at("uNight"), smooth(night));
+      if (s === pageShader) gl.uniform1i(s.at("uSmall"), 3);
       if (s === woolShader || s === woodShader) {
         gl.uniform1i(s.at("uLumps"), 1);
         gl.uniform1i(s.at("uCurls"), 2);
@@ -1415,13 +1517,18 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
     gl.disable(gl.BLEND);
 
     // 1. what each light can see
-    gl.bindTexture(gl.TEXTURE_2D, null);
+    const show = (unit: number, texture: WebGLTexture | null) => {
+      gl.activeTexture(unit);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+    };
+    for (const unit of [gl.TEXTURE0, gl.TEXTURE3]) show(unit, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadowBuffer);
     gl.viewport(0, 0, tileW * TILES, tileH * TILES);
     gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.POLYGON_OFFSET_FILL);
     gl.polygonOffset(1.2, 2);
-    for (const s of shaders) {
+    for (const s of drawn) {
+      if (!next()) break;
       gl.useProgram(s.p);
       gl.uniform1i(s.at("uCasting"), 1);
       if (s === woolShader) gl.uniform1f(s.at("uShell"), 0.42);
@@ -1441,42 +1548,87 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
     }
     gl.disable(gl.POLYGON_OFFSET_FILL);
 
-    // 2. the picture
+    // 2. the small picture of the page's light
+    show(gl.TEXTURE0, shadows);
+    gl.disable(gl.DEPTH_TEST);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, smallBuffer);
+    gl.viewport(0, 0, quarter(canvas.width), quarter(canvas.height));
+    gl.clearColor(1, 0.5, 0, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (next()) {
+      gl.useProgram(pageShader.p);
+      gl.uniform1i(pageShader.at("uAhead"), 1);
+      page.draw();
+      gl.uniform1i(pageShader.at("uAhead"), 0);
+    }
+    gl.enable(gl.DEPTH_TEST);
+
+    // 3. the picture, from the front to the back, and the wool's loose ends last
+    show(gl.TEXTURE3, small);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.bindTexture(gl.TEXTURE_2D, shadows);
-    gl.useProgram(pageShader.p);
-    page.draw();
-    gl.useProgram(grassShader.p);
-    grass.draw(grassCount);
-    gl.useProgram(woodShader.p);
-    wood.draw(PLANKS.length);
-    if (limbCount) {
+    const drawWool = (shell: number) => {
+      gl.useProgram(woolShader.p);
+      gl.uniform1f(woolShader.at("uShell"), shell / SHELLS);
+      if (woolCount) wool.draw(woolCount);
+    };
+    if (next()) drawWool(0);
+    if (next() && limbCount) {
       gl.useProgram(limbShader.p);
       limbs.draw(limbCount);
+    }
+    if (next() && headCount) {
       gl.useProgram(headShader.p);
       heads.draw(headCount);
     }
-    if (woolCount) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      gl.useProgram(woolShader.p);
-      for (let k = 0; k < SHELLS; k++) {
-        gl.uniform1f(woolShader.at("uShell"), k / SHELLS);
-        wool.draw(woolCount);
-      }
+    if (next()) {
+      gl.useProgram(woodShader.p);
+      wood.draw(PLANKS.length);
     }
+    if (next()) {
+      gl.useProgram(grassShader.p);
+      grass.draw(grassCount);
+    }
+    if (next()) {
+      gl.useProgram(pageShader.p);
+      page.draw();
+    }
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (next()) for (let k = 1; k < SHELLS; k++) drawWool(k);
     gl.bindVertexArray(null);
+    return parts >= 0;
   }
 
   // ---- the loop: runs while there's something to see, sleeps when there isn't
   let frame = 0;
   let before = 0;
   let onScreen = true;
-  let slow = 0;
   let gone = false;
+  let warm = still ? 0 : 1; // how much of the picture it has got ready, then 0
+  let drawing: WebGLSync | null = null; // tells when the last part is done
+
+  // a slow device gets a softer picture rather than a slow one, unless softer turns out to be no quicker
+  const sharpest = sharpness;
+  const softest = Math.min(sharpest, 0.85);
+  const gaps: number[] = [];
+  let atFirst = 0;
+  let tried = false;
+  function keepPace(gap: number) {
+    if (tried || gaps.push(gap) < 12) return;
+    const usual = gaps.sort((a, b) => a - b)[6]!;
+    gaps.length = 0;
+    if (usual < 0.02) return;
+    if (sharpness === sharpest) atFirst = usual;
+    if (sharpness > softest) sharpness = Math.max(softest, sharpness * 0.75);
+    else {
+      tried = true;
+      if (usual > atFirst * 0.8) sharpness = sharpest;
+    }
+    place();
+  }
 
   const busy = () => {
     if (!onScreen || gone || still) return false;
@@ -1486,16 +1638,24 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
   };
   function tick(now: number) {
     frame = 0;
+    if (warm) {
+      before = now;
+      if (!drawing || gl.getSyncParameter(drawing, gl.SYNC_STATUS) === gl.SIGNALED) {
+        if (draw(warm++)) {
+          warm = 0;
+          canvas.style.opacity = "1";
+        }
+        gl.deleteSync(drawing);
+        drawing = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+      }
+      if (warm || busy()) frame = requestAnimationFrame(tick);
+      return;
+    }
     const gap = Math.min((now - before) / 1000, 0.05);
     before = now;
     if (gap > 0) {
-      // a slow device gets a softer picture rather than a slow one
-      slow = clamp(slow + (gap > 0.024 ? 1 : -1), 0, 40);
-      if (slow === 40 && sharpness > 1) {
-        sharpness = Math.max(1, sharpness - 0.5);
-        slow = 0;
-        place();
-      }
+      keepPace(gap);
       const steps = Math.max(1, Math.ceil(gap * 300));
       for (let i = 0; i < steps; i++) step(gap / steps);
     }
@@ -1540,7 +1700,8 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
   watch.observe(element);
   element.appendChild(canvas);
   place();
-  draw();
+  if (still) draw();
+  else frame = requestAnimationFrame(tick);
 
   return {
     set(to) {
@@ -1560,8 +1721,6 @@ export function createFlock(element: HTMLElement, options: FlockOptions = {}): F
       cancelAnimationFrame(frame);
       resize.disconnect();
       watch.disconnect();
-      canvas.remove();
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
 }
