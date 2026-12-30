@@ -70,6 +70,22 @@ npx shadcn@latest add https://rohangotwal.com/r/caterpillar-loader.json
 
 [Demo and props](https://rohangotwal.com/ui/caterpillar-loader)
 
+## Bubble wrap to-do list
+
+[![Bubble wrap to-do list](previews/bubble-wrap-list.webp)](https://rohangotwal.com/ui/bubble-wrap-list)
+
+A to-do list where every checkbox is a bubble. Pop it to finish the task, press it again to fill it back up. Sound on.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/bubble-wrap-list.json
+```
+
+```tsx
+<BubbleWrapList items={tasks} onChange={(id, done) => save(id, done)} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/bubble-wrap-list)
+
 ## License
 
 [MIT](LICENSE). Use them anywhere, paid work included. If you ship one, [show me on X](https://x.com/rohangotwal).
