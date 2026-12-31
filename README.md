@@ -86,6 +86,22 @@ npx shadcn@latest add https://rohangotwal.com/r/bubble-wrap-list.json
 
 [Demo and props](https://rohangotwal.com/ui/bubble-wrap-list)
 
+## Bomb squad OTP
+
+[![Bomb squad OTP](previews/bomb-squad-otp.webp)](https://rohangotwal.com/ui/bomb-squad-otp)
+
+A verification code field guarded by a bomb squad of chicks. The right code puts the fuse out. The wrong one goes bang. Sound on.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/bomb-squad-otp.json
+```
+
+```tsx
+<BombSquadOtp length={6} verify={checkCode} onDone={() => router.push("/welcome")} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/bomb-squad-otp)
+
 ## License
 
 [MIT](LICENSE). Use them anywhere, paid work included. If you ship one, [show me on X](https://x.com/rohangotwal).
