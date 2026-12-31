@@ -102,6 +102,24 @@ npx shadcn@latest add https://rohangotwal.com/r/bomb-squad-otp.json
 
 [Demo and props](https://rohangotwal.com/ui/bomb-squad-otp)
 
+## Owl toggle
+
+[![Owl toggle](previews/owl-toggle.webp)](https://rohangotwal.com/ui/owl-toggle)
+
+A dark mode switch with an owl in it. He sleeps through light mode, wakes up in the dark and can't stop looking at your mouse. Sound on.
+
+```bash
+npx shadcn@latest add https://rohangotwal.com/r/owl-toggle.json
+```
+
+```tsx
+const [dark, setDark] = useState(false);
+
+<OwlToggle checked={dark} onChange={setDark} size={64} />
+```
+
+[Demo and props](https://rohangotwal.com/ui/owl-toggle)
+
 ## License
 
 [MIT](LICENSE). Use them anywhere, paid work included. If you ship one, [show me on X](https://x.com/rohangotwal).
